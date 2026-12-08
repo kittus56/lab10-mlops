@@ -1,0 +1,11 @@
+torch
+torchvision
+fastapi
+uvicorn
+pytest
+httpx
+locust
+scipy
+numpy
+pandas
+matplotlib
