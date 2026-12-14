@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from app.model import SimpleCNN
 from app.preprocessing import preprocess_image
 from app.schemas import PredictionRequest, PredictionResponse
+from app.monitoring import Monitor
 
 
 MODEL_PATH = (
@@ -36,9 +37,12 @@ async def lifespan(app: FastAPI):
     )
 
     model.eval()
+
     app.state.model = model
+    app.state.monitor = Monitor()
 
     print("MNIST model loaded successfully!")
+    print("Monitoring system initialized!")
 
     yield
 
@@ -46,9 +50,34 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="MNIST Inference API",
     description="Lab 10 - Deployment and MLOps",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan
 )
+
+
+@app.middleware("http")
+async def monitor_requests(request: Request, call_next):
+
+    start = time.perf_counter()
+
+    response = await call_next(request)
+
+    latency = (time.perf_counter() - start) * 1000
+
+    details = getattr(
+        request.state,
+        "prediction_details",
+        {}
+    )
+
+    request.app.state.monitor.log_request(
+        **details,
+        latency_ms=round(latency, 3),
+        status_code=response.status_code,
+        endpoint=request.url.path
+    )
+
+    return response
 
 
 @app.exception_handler(RequestValidationError)
@@ -76,11 +105,12 @@ def health():
 
 
 @app.post("/predict", response_model=PredictionResponse)
-def predict(data: PredictionRequest):
+def predict(data: PredictionRequest, request: Request):
 
     start = time.perf_counter()
 
     try:
+
         tensor = preprocess_image(data.image)
 
     except (ValueError, TypeError, OverflowError) as error:
@@ -92,7 +122,7 @@ def predict(data: PredictionRequest):
 
     with torch.inference_mode():
 
-        logits = app.state.model(tensor)
+        logits = request.app.state.model(tensor)
 
         probabilities = torch.softmax(
             logits, dim=1
@@ -100,9 +130,17 @@ def predict(data: PredictionRequest):
 
         prediction = int(probabilities.argmax().item())
 
-        confidence = float(probabilities[prediction].item())
+        confidence = float(
+            probabilities[prediction].item()
+        )
 
     latency = (time.perf_counter() - start) * 1000
+
+    request.state.prediction_details = {
+        "image": data.image,
+        "prediction": prediction,
+        "confidence": confidence
+    }
 
     return {
         "prediction": prediction,
